@@ -1,0 +1,220 @@
+"""화면과 src 모듈 사이의 연결층 (연우).
+
+- src 함수를 먼저 부르고, 아직 NotImplementedError 이면 app/fallbacks.py 의 같은 함수를 쓴다.
+- 가공 CSV(data/processed/)가 있으면 그것을, 없으면 더미 데이터를 쓴다.
+- 국면은 시나리오 시작일 이전 데이터로만 학습한다 (look-ahead 방지, INTERFACE.md).
+- 주별 비중 → 일별 비중: 한 주의 비중은 그 주 첫 거래일 직전 거래일 종가에 정한다.
+  run_simulation 이 w.shift(1) 을 적용하므로, t일 비중 = "t+1일이 속한 주"의 비중.
+"""
+from __future__ import annotations
+
+import importlib
+import os
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+
+import config
+from app import fallbacks
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# 어떤 함수가 임시 구현으로 돌았는지 화면에 보여 주기 위해 기록
+USED_FALLBACK: set[str] = set()
+
+
+def call(module: str, name: str, *args, **kwargs):
+    """src.<module>.<name> 을 부르고, 미구현이면 fallbacks.<name> 으로 대체."""
+    try:
+        fn = getattr(importlib.import_module(f"src.{module}"), name)
+        return fn(*args, **kwargs)
+    except NotImplementedError:
+        USED_FALLBACK.add(f"{module}.{name}")
+        return getattr(fallbacks, name)(*args, **kwargs)
+
+
+def _path(rel: str) -> str:
+    return os.path.join(ROOT, rel)
+
+
+# ---------------------------------------------------------------------------
+# 데이터
+# ---------------------------------------------------------------------------
+@dataclass
+class MarketData:
+    kospi: pd.DataFrame      # date(str), close, ret
+    features: pd.DataFrame   # date(str), ret_20, vol_20, dd_60
+    source: str              # "processed" | "dummy"
+    baseline: pd.Series | None = None
+
+
+def load_market(seed: int = 6) -> MarketData:
+    if os.path.exists(_path(config.KOSPI_CSV)):
+        kospi = pd.read_csv(_path(config.KOSPI_CSV), dtype={"date": str})
+        source = "processed"
+    else:
+        kospi = fallbacks.make_dummy_kospi(seed)
+        source = "dummy"
+    _check_columns(kospi, ["date", "close", "ret"], "kospi_daily")
+    kospi = kospi.sort_values("date").reset_index(drop=True)
+    if source == "processed" and os.path.exists(_path(config.FEATURES_CSV)):
+        feats = pd.read_csv(_path(config.FEATURES_CSV), dtype={"date": str})
+    else:
+        feats = call("features", "make_features", kospi)
+    _check_columns(feats, ["date", "ret_20", "vol_20", "dd_60"], "features")
+    return MarketData(kospi, feats.sort_values("date").reset_index(drop=True), source)
+
+
+def _check_columns(df: pd.DataFrame, cols: list[str], what: str) -> None:
+    missing = [c for c in cols if c not in df.columns]
+    if missing:
+        raise ValueError(f"{what}: 규약 컬럼 {missing} 이 없습니다 (docs/INTERFACE.md).")
+
+
+# ---------------------------------------------------------------------------
+# 시나리오
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Scenario:
+    key: str
+    kind: str        # "episode" | "rolling"
+    start: str
+    end: str
+
+    @property
+    def title(self) -> str:
+        if self.kind == "rolling":
+            return f"롤링 {self.key.split('_')[-1]} · {self.start} ~ {self.end}"
+        return f"{self.key} · {self.start} ~ {self.end}"
+
+
+def scenarios(m: MarketData) -> list[Scenario]:
+    raw = call("simulation", "make_scenarios", m.kospi)
+    out = []
+    first_ok = m.features.dropna()["date"].iloc[0] if len(m.features.dropna()) else m.kospi["date"].iloc[0]
+    for key, (s, e) in raw.items():
+        s, e = str(pd.Timestamp(s).date()), str(pd.Timestamp(e).date())
+        if s <= first_ok:  # 시작 전 학습 데이터가 없으면 제외
+            continue
+        out.append(Scenario(key, "rolling" if key.startswith("rolling_") else "episode", s, e))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 국면 (시나리오 시작일 이전 데이터로만 학습)
+# ---------------------------------------------------------------------------
+def regimes_for(m: MarketData, train_end: str, k: int) -> tuple[pd.DataFrame, dict]:
+    reg = call("regime", "fit_regimes", m.features, train_end=train_end, k=k)
+    _check_columns(reg, ["date", "regime"], "regimes")
+    reg = reg.assign(date=reg["date"].astype(str), regime=reg["regime"].astype(int))
+    # 라벨도 학습 구간(시작일 이전)의 특징만으로 붙인다 — 뒤 구간 평균이 라벨에 섞이지 않게
+    f_train = m.features[m.features["date"] < train_end]
+    labels = call("regime", "label_regimes", f_train, reg[reg["date"] < train_end])
+    labels = {str(k_): v for k_, v in labels.items()}
+    return reg, labels
+
+
+def regime_order(m: MarketData, reg: pd.DataFrame, train_end: str) -> list[int]:
+    """학습 구간 평균 vol_20 오름차순 국면 번호 (색 순서용)."""
+    f = m.features.merge(reg, on="date")
+    f = f[f["date"] < train_end]
+    return f.groupby("regime")["vol_20"].mean().sort_values().index.astype(int).tolist()
+
+
+# ---------------------------------------------------------------------------
+# 주 단위
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Week:
+    no: int                # 1부터
+    first_day: str
+    last_day: str
+    decision_day: str      # 첫 거래일 직전 거래일 (이날 종가까지의 정보로 비중 결정)
+
+
+def weeks(m: MarketData, sc: Scenario) -> list[Week]:
+    d = m.kospi["date"]
+    days = d[(d >= sc.start) & (d <= sc.end)].reset_index(drop=True)
+    if days.empty:
+        return []
+    all_days = d.tolist()
+    period = pd.to_datetime(days).dt.to_period("W-FRI")
+    out = []
+    for i, (_, grp) in enumerate(days.groupby(period.values, sort=True)):
+        first = grp.iloc[0]
+        idx = all_days.index(first)
+        decision = all_days[idx - 1] if idx > 0 else first
+        out.append(Week(i + 1, first, grp.iloc[-1], decision))
+    return out
+
+
+def scenario_frame(m: MarketData, sc: Scenario) -> pd.DataFrame:
+    """결정일(첫 주 직전 거래일)부터 시나리오 끝까지의 kospi_daily. 첫 행이 기준점."""
+    ws = weeks(m, sc)
+    d = m.kospi["date"]
+    return m.kospi[(d >= ws[0].decision_day) & (d <= sc.end)].reset_index(drop=True)
+
+
+def daily_weights(frame: pd.DataFrame, ws: list[Week], week_w: list[float]) -> pd.Series:
+    """t일 비중 = t 다음 거래일이 속한 주의 비중. 마지막 날은 마지막 주 비중."""
+    dates = frame["date"].tolist()
+    firsts = [w.first_day for w in ws]
+    out = np.empty(len(dates))
+    k = 0
+    for i in range(len(dates)):
+        nxt = dates[i + 1] if i + 1 < len(dates) else dates[i]
+        while k + 1 < len(firsts) and nxt >= firsts[k + 1]:
+            k += 1
+        out[i] = week_w[k] if k < len(week_w) else np.nan
+    return pd.Series(out, index=frame.index, name="weight")
+
+
+def baseline_all(m: MarketData) -> pd.Series:
+    """전체 기간 baseline 비중 (EWMA 는 과거만 보므로 전체로 계산해도 미래 정보 없음). index=date."""
+    if m.baseline is None:
+        vol = call("volatility", "ewma_vol", m.kospi["ret"].astype(float))
+        w = pd.Series(np.asarray(call("volatility", "baseline_weight", vol), dtype=float), index=m.kospi["date"].values)
+        m.baseline = w
+    return m.baseline
+
+
+def baseline_daily(m: MarketData, frame: pd.DataFrame) -> pd.Series:
+    w = baseline_all(m)
+    return pd.Series(w.reindex(frame["date"]).to_numpy(), index=frame.index, name="baseline_w")
+
+
+@dataclass
+class WeekInfo:
+    regime: int | None
+    regime_label: str
+    vol_20: float
+    dd_60: float
+    ret_20: float
+    baseline_w: float
+
+
+def week_info(m: MarketData, reg: pd.DataFrame, labels: dict, week: Week) -> WeekInfo:
+    """결정일 종가 기준 정보만 (그 주 이후 값은 보지 않는다)."""
+    f = m.features.set_index("date")
+    row = f.loc[week.decision_day] if week.decision_day in f.index else None
+    r = reg.set_index("date")["regime"]
+    rg = int(r.loc[week.decision_day]) if week.decision_day in r.index else None
+    w = baseline_all(m)
+    return WeekInfo(rg, labels.get(str(rg), "–") if rg is not None else "–",
+                    float(row["vol_20"]) if row is not None else np.nan,
+                    float(row["dd_60"]) if row is not None else np.nan,
+                    float(row["ret_20"]) if row is not None else np.nan,
+                    float(w.get(week.decision_day, np.nan)))
+
+
+def simulate(m: MarketData, sc: Scenario, week_w: list[float]) -> dict:
+    ws = weeks(m, sc)
+    frame = scenario_frame(m, sc)
+    w = daily_weights(frame, ws, week_w)
+    sim = call("simulation", "run_simulation", frame, w)
+    base_w = baseline_daily(m, frame)
+    fb = call("feedback", "compute_feedback", sim, w, base_w)
+    base_sim = call("simulation", "run_simulation", frame, base_w)
+    return {"sim": sim, "weights": w, "baseline_w": base_w, "baseline_sim": base_sim, "feedback": fb, "weeks": ws}
+
