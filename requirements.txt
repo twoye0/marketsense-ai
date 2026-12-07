@@ -1,5 +1,8 @@
-numpy
 pandas
+numpy
 scikit-learn
+arch
 streamlit
+plotly
+finance-datareader
 pytest

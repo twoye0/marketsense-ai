@@ -33,4 +33,4 @@ python -m pip install -r requirements.txt
 - 연 목표 변동성은 15%, 현금 일수익률은 0%입니다. 일 단위 EWMA 변동성은 호출부에서 `sqrt(TRADING_DAYS)`를 곱해 연율화합니다.
 - 에피소드 탐지에 쓰는 낙폭 기준 −20%는 잠정값이며 `config.py`에서 조정합니다.
 
-현재 확인된 함수 선언은 `fit_regimes`와 `ewma_vol`입니다. 나머지 함수는 전체 명세 확인 후 추가합니다.
+함수 선언과 docstring은 `src/`에서 확인할 수 있습니다. 데이터와 시뮬레이션 계약은 [인터페이스 규약](docs/INTERFACE.md)을 참고하세요.
