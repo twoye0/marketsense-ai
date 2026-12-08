@@ -41,6 +41,12 @@ def test_dummy_matches_interface(m):
     assert {"date", "ret_20", "vol_20", "dd_60"} <= set(m.features.columns)
 
 
+def test_scenarios_have_enough_training_data(m):
+    for sc in services.scenarios(m):
+        cut = services.train_cutoff(m, sc)
+        assert (m.features.dropna()["date"] <= cut).sum() >= services.MIN_TRAIN_ROWS
+
+
 def test_scenarios_have_episodes_and_rolling(m):
     scs = services.scenarios(m)
     kinds = {s.kind for s in scs}
@@ -68,9 +74,9 @@ def test_weekly_to_daily_alignment(m, ep):
 
 def test_run_simulation_formula(m, ep):
     frame = services.scenario_frame(m, ep)
-    w = pd.Series(np.linspace(0, 1, len(frame)))
+    w = pd.Series(np.linspace(0, 1, len(frame)), index=frame["date"].to_numpy())
     sim = services.call("simulation", "run_simulation", frame, w)
-    assert list(sim.columns) == ["date", "port_ret", "port_value", "stock_value", "mdd_running"]
+    assert {"date", "port_ret", "port_value", "stock_value", "mdd_running"} <= set(sim.columns)  # 규약 컬럼 (추가 컬럼 허용)
     r = np.expm1(frame["ret"].to_numpy())
     expect = w.shift(1).to_numpy()[1:] * r[1:] + (1 - w.shift(1).to_numpy()[1:]) * config.RF_DAILY
     assert np.allclose(sim["port_ret"].to_numpy()[1:], expect)
@@ -80,7 +86,8 @@ def test_run_simulation_formula(m, ep):
 def test_stock100_equals_stock_value(m, ep):
     res = services.simulate(m, ep, [1.0] * len(services.weeks(m, ep)))
     assert np.allclose(res["sim"]["port_value"], res["sim"]["stock_value"])
-    assert res["feedback"]["vs_stock100"] == pytest.approx(0.0, abs=1e-12)
+    assert res["feedback"]["vs_stock100"]["return_diff"] == pytest.approx(0.0, abs=1e-12)
+    assert res["feedback"]["vs_stock100"]["mdd_diff"] == pytest.approx(0.0, abs=1e-12)
 
 
 def test_consistency_score_definition(m, ep):
@@ -88,7 +95,18 @@ def test_consistency_score_definition(m, ep):
     sig = res["sim"]["port_ret"].iloc[1:].std(ddof=1) * np.sqrt(config.TRADING_DAYS)
     expect = np.clip(1 - abs(sig - config.TARGET_VOL) / config.TARGET_VOL, 0, 1)
     assert res["feedback"]["consistency"] == pytest.approx(expect)
-    assert set(res["feedback"]) == {"total_return", "mdd", "vs_stock100", "vs_baseline", "consistency"}
+    assert {"total_return", "mdd", "vs_stock100", "vs_baseline", "consistency"} <= set(res["feedback"])
+    for key in ("vs_stock100", "vs_baseline"):
+        assert set(res["feedback"][key]) == {"return_diff", "mdd_diff"}
+
+
+def test_decision_day_return_not_counted(m, ep):
+    """결정일(기준점) 수익률은 성과에 들어가지 않는다: 주식 100% = 결정일 종가 → 마지막 날 종가."""
+    ws = services.weeks(m, ep)
+    res = services.simulate(m, ep, [1.0] * len(ws))
+    c = m.kospi.set_index("date")["close"]
+    assert res["feedback"]["total_return"] == pytest.approx(c[ep.end] / c[ws[0].decision_day] - 1)
+    assert res["sim"]["date"].iloc[0] == ws[0].decision_day and isinstance(res["sim"]["date"].iloc[0], str)
 
 
 # ---------------------------------------------------------------------------

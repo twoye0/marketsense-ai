@@ -206,7 +206,9 @@ def _mdd(v: pd.Series) -> float:
 
 
 def compute_feedback(sim: pd.DataFrame, weights: pd.Series, baseline_w: pd.Series) -> dict:
-    """{"total_return", "mdd", "vs_stock100", "vs_baseline", "consistency"}"""
+    """PR #1(src/feedback.py)과 같은 구조.
+    {"total_return", "mdd", "vs_stock100": {"return_diff", "mdd_diff"}, "vs_baseline": {...},
+     "consistency", "realized_vol"}. mdd_diff > 0 이면 비교 대상보다 낙폭이 얕다."""
     total = float(sim["port_value"].iloc[-1] / sim["port_value"].iloc[0] - 1)
     stock_total = float(sim["stock_value"].iloc[-1] / sim["stock_value"].iloc[0] - 1)
     base_df = sim[["date"]].copy()
@@ -215,5 +217,8 @@ def compute_feedback(sim: pd.DataFrame, weights: pd.Series, baseline_w: pd.Serie
     base_total = float(base["port_value"].iloc[-1] / base["port_value"].iloc[0] - 1)
     sigma_p = float(sim["port_ret"].iloc[1:].std(ddof=1) * np.sqrt(TRADING_DAYS))
     consistency = float(np.clip(1 - abs(sigma_p - TARGET_VOL) / TARGET_VOL, 0, 1))
-    return {"total_return": total, "mdd": _mdd(sim["port_value"]), "vs_stock100": total - stock_total,
-            "vs_baseline": total - base_total, "consistency": consistency}
+    mdd = _mdd(sim["port_value"])
+    return {"total_return": total, "mdd": mdd,
+            "vs_stock100": {"return_diff": total - stock_total, "mdd_diff": mdd - _mdd(sim["stock_value"])},
+            "vs_baseline": {"return_diff": total - base_total, "mdd_diff": mdd - _mdd(base["port_value"])},
+            "consistency": consistency, "realized_vol": sigma_p}

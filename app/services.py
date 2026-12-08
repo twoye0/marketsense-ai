@@ -89,13 +89,21 @@ class Scenario:
         return f"{self.key} · {self.start} ~ {self.end}"
 
 
+MIN_TRAIN_ROWS = 252   # 국면 학습에 필요한 최소 특징 행 수 (약 1년). PR #2 fit_regimes 는 100행 미만이면 오류.
+
+
 def scenarios(m: MarketData) -> list[Scenario]:
+    """결정일까지 특징 데이터가 MIN_TRAIN_ROWS 행 이상인 시나리오만 (화면에서 고른 뒤 학습 오류가 나지 않게)."""
     raw = call("simulation", "make_scenarios", m.kospi)
+    feat_dates = m.features.dropna()["date"].astype(str).sort_values().to_numpy()
+    days = m.kospi["date"].tolist()
     out = []
-    first_ok = m.features.dropna()["date"].iloc[0] if len(m.features.dropna()) else m.kospi["date"].iloc[0]
     for key, (s, e) in raw.items():
         s, e = str(pd.Timestamp(s).date()), str(pd.Timestamp(e).date())
-        if s <= first_ok:  # 시작 전 학습 데이터가 없으면 제외
+        if s not in days or days.index(s) == 0:
+            continue
+        cutoff = days[days.index(s) - 1]
+        if feat_dates.searchsorted(cutoff, side="right") < MIN_TRAIN_ROWS:
             continue
         out.append(Scenario(key, "rolling" if key.startswith("rolling_") else "episode", s, e))
     return out
@@ -160,10 +168,17 @@ def weeks(m: MarketData, sc: Scenario) -> list[Week]:
 
 
 def scenario_frame(m: MarketData, sc: Scenario) -> pd.DataFrame:
-    """결정일(첫 주 직전 거래일)부터 시나리오 끝까지의 kospi_daily. 첫 행이 기준점."""
+    """결정일(첫 주 직전 거래일)부터 시나리오 끝까지의 kospi_daily. 첫 행이 기준점(가치 1).
+
+    기준점 행의 ret 은 0 으로 둔다: 결정일 수익률은 시나리오 전에 이미 일어난 일이다.
+    run_simulation 이 첫 행을 기준점으로 쓰든(임시 구현), 첫 행 수익률에 첫 비중을 적용하든(PR #1)
+    결정일 수익률이 성과에 들어가지 않는다.
+    """
     ws = weeks(m, sc)
     d = m.kospi["date"]
-    return m.kospi[(d >= ws[0].decision_day) & (d <= sc.end)].reset_index(drop=True)
+    frame = m.kospi[(d >= ws[0].decision_day) & (d <= sc.end)].reset_index(drop=True)
+    frame.loc[0, "ret"] = 0.0
+    return frame
 
 
 def daily_weights(frame: pd.DataFrame, ws: list[Week], week_w: list[float]) -> pd.Series:
@@ -222,13 +237,22 @@ def week_info(m: MarketData, reg: pd.DataFrame, labels: dict, week: Week) -> Wee
                     float(w.get(week.decision_day, np.nan)))
 
 
+def _sim(frame: pd.DataFrame, w: pd.Series) -> pd.DataFrame:
+    """run_simulation 결과의 date 를 'YYYY-MM-DD' 문자열로 맞춘다 (PR #1 은 Timestamp 로 돌려준다)."""
+    sim = call("simulation", "run_simulation", frame, w)
+    return sim.assign(date=pd.to_datetime(sim["date"]).dt.strftime("%Y-%m-%d"))
+
+
 def simulate(m: MarketData, sc: Scenario, week_w: list[float]) -> dict:
+    """feedback 은 compute_feedback 규약(PR #1):
+    total_return, mdd, consistency, vs_stock100/vs_baseline = {"return_diff", "mdd_diff"}.
+    """
     ws = weeks(m, sc)
     frame = scenario_frame(m, sc)
     w = daily_weights(frame, ws, week_w)
-    sim = call("simulation", "run_simulation", frame, w)
+    sim = _sim(frame, w)
     base_w = baseline_daily(m, frame)
     fb = call("feedback", "compute_feedback", sim, w, base_w)
-    base_sim = call("simulation", "run_simulation", frame, base_w)
+    base_sim = _sim(frame, base_w)
     return {"sim": sim, "weights": w, "baseline_w": base_w, "baseline_sim": base_sim, "feedback": fb, "weeks": ws}
 

@@ -198,15 +198,17 @@ def page_result() -> None:
     st.markdown(f"<div class='ms-kicker'>결과</div><div class='ms-big'>{sc.title}</div>", unsafe_allow_html=True)
     st.markdown("")
     stock_total = sim["stock_value"].iloc[-1] / sim["stock_value"].iloc[0] - 1
+    vs_s, vs_b = fb["vs_stock100"], fb["vs_baseline"]
     c = st.columns(4)
     c[0].metric("누적수익률", charts.fmt_pct(fb["total_return"], True),
-                f"{fb['vs_stock100'] * 100:+.1f}%p vs 주식 100%", border=True)
-    c[1].metric("MDD", charts.fmt_pct(fb["mdd"]), f"주식 100% {charts.fmt_pct(services.fallbacks._mdd(sim['stock_value']))}",
-                delta_color="off", delta_arrow="off", border=True)
+                f"{vs_s['return_diff'] * 100:+.1f}%p vs 주식 100%", border=True)
+    c[1].metric("MDD", charts.fmt_pct(fb["mdd"]), f"{vs_s['mdd_diff'] * 100:+.1f}%p vs 주식 100%",
+                help="+ 이면 주식 100%보다 낙폭이 얕음", border=True)
     c[2].metric("일관성 점수", f"{fb['consistency']:.2f}",
                 help=f"1 − |포트폴리오 변동성 − 목표 {config.TARGET_VOL:.0%}| ÷ 목표 (0~1)", border=True)
-    c[3].metric("기준 비중 대비", f"{fb['vs_baseline'] * 100:+.1f}%p",
-                f"주식 100% {charts.fmt_pct(stock_total, True)}", delta_color="off", delta_arrow="off", border=True)
+    c[3].metric("기준 비중 대비", f"{vs_b['return_diff'] * 100:+.1f}%p",
+                f"MDD {vs_b['mdd_diff'] * 100:+.1f}%p · 주식 100% {charts.fmt_pct(stock_total, True)}",
+                delta_color="off", delta_arrow="off", border=True)
 
     show_base = st.toggle("기준 비중(EWMA) 곡선도 보기", value=False, key="show_base")
     st.plotly_chart(charts.portfolio_vs_stock(sim, res["baseline_sim"] if show_base else None), width="stretch",
