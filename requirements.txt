@@ -5,4 +5,5 @@ arch
 streamlit
 plotly
 finance-datareader
+yfinance
 pytest
