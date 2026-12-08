@@ -2,7 +2,7 @@
 
 - src 함수를 먼저 부르고, 아직 NotImplementedError 이면 app/fallbacks.py 의 같은 함수를 쓴다.
 - 가공 CSV(data/processed/)가 있으면 그것을, 없으면 더미 데이터를 쓴다.
-- 국면은 시나리오 시작일 이전 데이터로만 학습한다 (look-ahead 방지, INTERFACE.md).
+- 국면은 첫 주 결정일(시나리오 첫 거래일 직전 거래일)까지의 데이터로만 학습한다 (look-ahead 방지, INTERFACE.md).
 - 주별 비중 → 일별 비중: 한 주의 비중은 그 주 첫 거래일 직전 거래일 종가에 정한다.
   run_simulation 이 w.shift(1) 을 적용하므로, t일 비중 = "t+1일이 속한 주"의 비중.
 """
@@ -102,23 +102,33 @@ def scenarios(m: MarketData) -> list[Scenario]:
 
 
 # ---------------------------------------------------------------------------
-# 국면 (시나리오 시작일 이전 데이터로만 학습)
+# 국면 (첫 주 결정일까지의 데이터로만 학습)
 # ---------------------------------------------------------------------------
-def regimes_for(m: MarketData, train_end: str, k: int) -> tuple[pd.DataFrame, dict]:
-    reg = call("regime", "fit_regimes", m.features, train_end=train_end, k=k)
+def train_cutoff(m: MarketData, sc: "Scenario") -> str:
+    """국면 학습 마감일 = 첫 주 결정일 (시나리오 첫 거래일 직전 거래일, 이날 종가까지는 아는 정보).
+
+    시나리오 시작일(sc.start)을 그대로 넘기면, fit_regimes 가 train_end 를 '포함'으로 구현했을 때
+    시작일 하루치가 학습에 섞인다. 직전 거래일을 '포함'으로 넘기면 미래 정보가 없다.
+    """
+    return weeks(m, sc)[0].decision_day
+
+
+def regimes_for(m: MarketData, cutoff: str, k: int) -> tuple[pd.DataFrame, dict]:
+    """cutoff(포함)까지의 데이터로 국면을 학습·라벨링한다. cutoff 는 train_cutoff() 로 구한다."""
+    reg = call("regime", "fit_regimes", m.features, train_end=cutoff, k=k)
     _check_columns(reg, ["date", "regime"], "regimes")
-    reg = reg.assign(date=reg["date"].astype(str), regime=reg["regime"].astype(int))
-    # 라벨도 학습 구간(시작일 이전)의 특징만으로 붙인다 — 뒤 구간 평균이 라벨에 섞이지 않게
-    f_train = m.features[m.features["date"] < train_end]
-    labels = call("regime", "label_regimes", f_train, reg[reg["date"] < train_end])
+    reg = reg.assign(date=pd.to_datetime(reg["date"]).dt.strftime("%Y-%m-%d"), regime=reg["regime"].astype(int))
+    # 라벨도 학습 구간의 특징만으로 붙인다 — 뒤 구간 평균이 라벨에 섞이지 않게
+    f_train = m.features[m.features["date"] <= cutoff]
+    labels = call("regime", "label_regimes", f_train, reg[reg["date"] <= cutoff])
     labels = {str(k_): v for k_, v in labels.items()}
     return reg, labels
 
 
-def regime_order(m: MarketData, reg: pd.DataFrame, train_end: str) -> list[int]:
+def regime_order(m: MarketData, reg: pd.DataFrame, cutoff: str) -> list[int]:
     """학습 구간 평균 vol_20 오름차순 국면 번호 (색 순서용)."""
     f = m.features.merge(reg, on="date")
-    f = f[f["date"] < train_end]
+    f = f[f["date"] <= cutoff]
     return f.groupby("regime")["vol_20"].mean().sort_values().index.astype(int).tolist()
 
 
@@ -157,7 +167,10 @@ def scenario_frame(m: MarketData, sc: Scenario) -> pd.DataFrame:
 
 
 def daily_weights(frame: pd.DataFrame, ws: list[Week], week_w: list[float]) -> pd.Series:
-    """t일 비중 = t 다음 거래일이 속한 주의 비중. 마지막 날은 마지막 주 비중."""
+    """t일 비중 = t 다음 거래일이 속한 주의 비중. 마지막 날은 마지막 주 비중.
+
+    index 는 frame 의 날짜 문자열이다. run_simulation 이 위치로 맞추든(shift(1)) 날짜로 맞추든 같은 결과가 나온다.
+    """
     dates = frame["date"].tolist()
     firsts = [w.first_day for w in ws]
     out = np.empty(len(dates))
@@ -167,7 +180,7 @@ def daily_weights(frame: pd.DataFrame, ws: list[Week], week_w: list[float]) -> p
         while k + 1 < len(firsts) and nxt >= firsts[k + 1]:
             k += 1
         out[i] = week_w[k] if k < len(week_w) else np.nan
-    return pd.Series(out, index=frame.index, name="weight")
+    return pd.Series(out, index=pd.Index(dates, name="date"), name="weight")
 
 
 def baseline_all(m: MarketData) -> pd.Series:
@@ -181,7 +194,8 @@ def baseline_all(m: MarketData) -> pd.Series:
 
 def baseline_daily(m: MarketData, frame: pd.DataFrame) -> pd.Series:
     w = baseline_all(m)
-    return pd.Series(w.reindex(frame["date"]).to_numpy(), index=frame.index, name="baseline_w")
+    return pd.Series(w.reindex(frame["date"]).to_numpy(), index=pd.Index(frame["date"].tolist(), name="date"),
+                     name="baseline_w")
 
 
 @dataclass

@@ -72,14 +72,17 @@ FEATURE_COLS = ["ret_20", "vol_20", "dd_60"]
 
 
 def fit_regimes(features: pd.DataFrame, train_end: str, k: int) -> pd.DataFrame:
-    """train_end 이전(미포함) 데이터로만 스케일러+K-Means 학습, 전체 구간에 regime 부여."""
+    """train_end(포함)까지의 데이터로만 스케일러+K-Means 학습, 전체 구간에 regime 부여.
+
+    앱은 train_end 로 첫 주 결정일(시나리오 첫 거래일 직전 거래일)을 넘긴다.
+    """
     from sklearn.cluster import KMeans
     from sklearn.preprocessing import StandardScaler
 
     f = features.dropna(subset=FEATURE_COLS).copy()
-    train = f[pd.to_datetime(f["date"]) < pd.Timestamp(train_end)]
+    train = f[pd.to_datetime(f["date"]) <= pd.Timestamp(train_end)]
     if len(train) < k * 20:
-        raise ValueError(f"{train_end} 이전 학습 데이터가 {len(train)}행뿐입니다.")
+        raise ValueError(f"{train_end} 까지의 학습 데이터가 {len(train)}행뿐입니다.")
     scaler = StandardScaler().fit(train[FEATURE_COLS])
     km = KMeans(n_clusters=k, n_init=10, random_state=0).fit(scaler.transform(train[FEATURE_COLS]))
     f["regime"] = km.predict(scaler.transform(f[FEATURE_COLS])).astype(int)

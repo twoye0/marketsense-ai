@@ -45,11 +45,11 @@ def scenario_list() -> list[services.Scenario]:
     return services.scenarios(market())
 
 
-@st.cache_data(show_spinner="국면 학습 중 (시나리오 시작일 이전 데이터만)…")
-def regimes(train_end: str, k: int):
+@st.cache_data(show_spinner="국면 학습 중 (첫 주 결정일까지의 데이터만)…")
+def regimes(cutoff: str, k: int):
     m = market()
-    reg, labels = services.regimes_for(m, train_end, k)
-    return reg, labels, services.regime_order(m, reg, train_end)
+    reg, labels = services.regimes_for(m, cutoff, k)
+    return reg, labels, services.regime_order(m, reg, cutoff)
 
 
 def reset(stage: str = "select") -> None:
@@ -123,7 +123,7 @@ def page_input() -> None:
     if len(week_w) >= len(ws):
         st.session_state.stage = "result"
         st.rerun()
-    reg, labels, order = regimes(sc.start, st.session_state.k)
+    reg, labels, order = regimes(services.train_cutoff(m, sc), st.session_state.k)
     wk = ws[len(week_w)]
     info = services.week_info(m, reg, labels, wk)
 
@@ -213,15 +213,15 @@ def page_result() -> None:
                     theme=None, key="res_curve")
     a, b = st.columns(2)
     with a:
-        bw = res["baseline_w"]
-        dates = res["sim"]["date"]
+        bw = res["baseline_w"].to_numpy()
+        dates = res["sim"]["date"].astype(str).to_numpy()
         base_week = [float(bw[(dates >= w.first_day) & (dates <= w.last_day)].mean()) for w in res["weeks"]]
         wk_df = pd.DataFrame({"주차": [w.no for w in res["weeks"]], "내 비중": week_w, "기준 비중": base_week})
         st.plotly_chart(charts.weekly_weights(wk_df), width="stretch", theme=None, key="res_w")
     with b:
         st.plotly_chart(charts.drawdown(sim), width="stretch", theme=None, key="res_dd")
 
-    out = sim.assign(weight=res["weights"].values, baseline_w=res["baseline_w"].values)
+    out = sim.assign(weight=res["weights"].to_numpy(), baseline_w=res["baseline_w"].to_numpy())
     d1, d2, _ = st.columns([1, 1, 2])
     d1.download_button("결과 CSV", out.to_csv(index=False).encode("utf-8-sig"),
                        file_name=f"marketsense_{sc.start}_{sc.end}.csv", mime="text/csv", width="stretch")

@@ -59,6 +59,7 @@ def test_weekly_to_daily_alignment(m, ep):
     assert frame["date"].iloc[0] == ws[0].decision_day          # 첫 행 = 첫 주 결정일
     w = services.daily_weights(frame, ws, [i / 100 for i in range(len(ws))])
     dates = frame["date"].tolist()
+    assert w.index.tolist() == dates                            # 날짜로 맞추는 run_simulation 도 쓸 수 있게
     # 결정일과 1주차 마지막 전날까지는 1주차 비중, 1주차 마지막 날은 2주차 비중 (다음 날 수익에 적용)
     i_last1 = dates.index(ws[0].last_day)
     assert w.iloc[0] == 0.0 and w.iloc[i_last1 - 1] == 0.0
@@ -91,20 +92,39 @@ def test_consistency_score_definition(m, ep):
 
 
 # ---------------------------------------------------------------------------
-# look-ahead 방지: 시작일 이후 데이터를 바꿔도 국면·라벨·입력 화면 정보가 그대로여야 한다
+# look-ahead 방지: 결정일 이후 데이터를 바꿔도 국면·라벨·입력 화면 정보가 그대로여야 한다
 # ---------------------------------------------------------------------------
-def test_regimes_use_only_pre_start_data(m, ep):
-    reg1, lab1 = services.regimes_for(m, ep.start, 3)
+def test_train_cutoff_is_decision_day(m, ep):
+    ws = services.weeks(m, ep)
+    cut = services.train_cutoff(m, ep)
+    d = m.kospi["date"].tolist()
+    assert cut == ws[0].decision_day == d[d.index(ws[0].first_day) - 1]
+
+
+def _distort(m, sel):
     f2 = m.features.copy()
-    after = f2["date"] >= ep.start
-    f2.loc[after, ["ret_20", "vol_20", "dd_60"]] *= 5.0  # 미래를 크게 왜곡
-    m2 = services.MarketData(m.kospi, f2, m.source)
-    reg2, lab2 = services.regimes_for(m2, ep.start, 3)
-    before = reg1["date"] < ep.start
-    assert (reg1.loc[before, "regime"].to_numpy() == reg2.loc[reg2["date"] < ep.start, "regime"].to_numpy()).all()
+    f2.loc[sel(f2["date"]), ["ret_20", "vol_20", "dd_60"]] *= 5.0
+    return services.MarketData(m.kospi, f2, m.source)
+
+
+def test_regimes_use_only_data_through_cutoff(m, ep):
+    cut = services.train_cutoff(m, ep)
+    reg1, lab1 = services.regimes_for(m, cut, 3)
+    m2 = _distort(m, lambda d: d > cut)                  # 첫 거래일부터 미래를 크게 왜곡
+    reg2, lab2 = services.regimes_for(m2, cut, 3)
+    upto = reg1["date"] <= cut
+    assert (reg1.loc[upto, "regime"].to_numpy() == reg2.loc[reg2["date"] <= cut, "regime"].to_numpy()).all()
     assert lab1 == lab2
     wk = services.weeks(m, ep)[0]
     assert services.week_info(m, reg1, lab1, wk) == services.week_info(m2, reg2, lab2, wk)
+
+
+def test_cutoff_day_itself_is_in_training(m, ep):
+    """결정일 종가는 아는 정보이므로 학습에 들어가야 한다 (포함 규약)."""
+    cut = services.train_cutoff(m, ep)
+    f = fallbacks.fit_regimes(m.features, train_end=cut, k=3)
+    f2 = fallbacks.fit_regimes(_distort(m, lambda d: d == cut).features, train_end=cut, k=3)
+    assert not (f["regime"].to_numpy() == f2["regime"].to_numpy()).all()
 
 
 def test_fit_regimes_rejects_short_history(m):
