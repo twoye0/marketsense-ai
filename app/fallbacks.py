@@ -205,6 +205,12 @@ def _mdd(v: pd.Series) -> float:
     return float((v / v.cummax() - 1).min())
 
 
+def consistency_score(port_ret: pd.Series, target: float = TARGET_VOL) -> float:
+    """PR #1 과 같은 정의: clip(1 - |σ_p - target| / target, 0, 1), σ_p 는 연율화 실현변동성."""
+    sigma_p = float(pd.Series(port_ret).std(ddof=1) * np.sqrt(TRADING_DAYS))
+    return float(np.clip(1.0 - abs(sigma_p - target) / target, 0.0, 1.0))
+
+
 def compute_feedback(sim: pd.DataFrame, weights: pd.Series, baseline_w: pd.Series) -> dict:
     """PR #1(src/feedback.py)과 같은 구조.
     {"total_return", "mdd", "vs_stock100": {"return_diff", "mdd_diff"}, "vs_baseline": {...},

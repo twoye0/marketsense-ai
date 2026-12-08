@@ -25,9 +25,11 @@ USED_FALLBACK: set[str] = set()
 
 
 def call(module: str, name: str, *args, **kwargs):
-    """src.<module>.<name> 을 부르고, 미구현이면 fallbacks.<name> 으로 대체."""
+    """src.<module>.<name> 을 부르고, 아직 없거나 미구현이면 fallbacks.<name> 으로 대체."""
+    fn = getattr(importlib.import_module(f"src.{module}"), name, None)
     try:
-        fn = getattr(importlib.import_module(f"src.{module}"), name)
+        if fn is None:
+            raise NotImplementedError
         return fn(*args, **kwargs)
     except NotImplementedError:
         USED_FALLBACK.add(f"{module}.{name}")
@@ -207,10 +209,18 @@ def baseline_all(m: MarketData) -> pd.Series:
     return m.baseline
 
 
-def baseline_daily(m: MarketData, frame: pd.DataFrame) -> pd.Series:
+def baseline_weekly(m: MarketData, ws: list[Week]) -> list[float]:
+    """주별 기준 비중 = 각 주 결정일 종가까지의 EWMA 비중 (백테스트와 같은 주 1회 리밸런싱).
+
+    입력 화면의 "기준 비중 (EWMA)" 와 같은 값이다.
+    """
     w = baseline_all(m)
-    return pd.Series(w.reindex(frame["date"]).to_numpy(), index=pd.Index(frame["date"].tolist(), name="date"),
-                     name="baseline_w")
+    return [float(w.get(x.decision_day, np.nan)) for x in ws]
+
+
+def baseline_daily(m: MarketData, frame: pd.DataFrame, ws: list[Week]) -> pd.Series:
+    """주별 기준 비중을 사용자 비중과 똑같이 일별로 편다: 그 주 첫 거래일 수익률부터 한 주 동안 유지."""
+    return daily_weights(frame, ws, baseline_weekly(m, ws)).rename("baseline_w")
 
 
 @dataclass
@@ -246,13 +256,22 @@ def _sim(frame: pd.DataFrame, w: pd.Series) -> pd.DataFrame:
 def simulate(m: MarketData, sc: Scenario, week_w: list[float]) -> dict:
     """feedback 은 compute_feedback 규약(PR #1):
     total_return, mdd, consistency, vs_stock100/vs_baseline = {"return_diff", "mdd_diff"}.
+
+    - 기준선(EWMA)은 주 1회: 각 주 결정일 비중을 그 주 동안 유지한다 (baseline_daily).
+    - 일관성 점수는 실제 거래일 수익률만 쓴다. sim 첫 행은 결정일 기준점(수익률 0)이라
+      consistency_score 에 sim["port_ret"].iloc[1:] 을 넘겨 다시 계산한다.
     """
     ws = weeks(m, sc)
     frame = scenario_frame(m, sc)
     w = daily_weights(frame, ws, week_w)
     sim = _sim(frame, w)
-    base_w = baseline_daily(m, frame)
-    fb = call("feedback", "compute_feedback", sim, w, base_w)
+    base_week = baseline_weekly(m, ws)
+    base_w = baseline_daily(m, frame, ws)
+    fb = dict(call("feedback", "compute_feedback", sim, w, base_w))
+    trade = sim["port_ret"].iloc[1:]
+    fb["consistency"] = float(call("feedback", "consistency_score", trade))
+    fb["realized_vol"] = float(trade.std(ddof=1) * np.sqrt(config.TRADING_DAYS))
     base_sim = _sim(frame, base_w)
-    return {"sim": sim, "weights": w, "baseline_w": base_w, "baseline_sim": base_sim, "feedback": fb, "weeks": ws}
+    return {"sim": sim, "weights": w, "baseline_w": base_w, "baseline_week": base_week, "baseline_sim": base_sim,
+            "feedback": fb, "weeks": ws}
 

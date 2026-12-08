@@ -210,15 +210,12 @@ def page_result() -> None:
                 f"MDD {vs_b['mdd_diff'] * 100:+.1f}%p · 주식 100% {charts.fmt_pct(stock_total, True)}",
                 delta_color="off", delta_arrow="off", border=True)
 
-    show_base = st.toggle("기준 비중(EWMA) 곡선도 보기", value=False, key="show_base")
+    show_base = st.toggle("기준 비중(EWMA, 주 1회) 곡선도 보기", value=False, key="show_base")
     st.plotly_chart(charts.portfolio_vs_stock(sim, res["baseline_sim"] if show_base else None), width="stretch",
                     theme=None, key="res_curve")
     a, b = st.columns(2)
     with a:
-        bw = res["baseline_w"].to_numpy()
-        dates = res["sim"]["date"].astype(str).to_numpy()
-        base_week = [float(bw[(dates >= w.first_day) & (dates <= w.last_day)].mean()) for w in res["weeks"]]
-        wk_df = pd.DataFrame({"주차": [w.no for w in res["weeks"]], "내 비중": week_w, "기준 비중": base_week})
+        wk_df = pd.DataFrame({"주차": [w.no for w in res["weeks"]], "내 비중": week_w, "기준 비중": res["baseline_week"]})
         st.plotly_chart(charts.weekly_weights(wk_df), width="stretch", theme=None, key="res_w")
     with b:
         st.plotly_chart(charts.drawdown(sim), width="stretch", theme=None, key="res_dd")

@@ -100,6 +100,38 @@ def test_consistency_score_definition(m, ep):
         assert set(res["feedback"][key]) == {"return_diff", "mdd_diff"}
 
 
+def test_consistency_uses_trading_days_only(m, ep):
+    """기준점(결정일) 행을 넣어 계산한 값과 달라야 하고, 거래일만으로 계산한 값과 같아야 한다."""
+    res = services.simulate(m, ep, [0.3] * len(services.weeks(m, ep)))
+    pr = res["sim"]["port_ret"]
+    only_days = np.clip(1 - abs(pr.iloc[1:].std(ddof=1) * np.sqrt(config.TRADING_DAYS) - config.TARGET_VOL)
+                        / config.TARGET_VOL, 0, 1)
+    with_base = np.clip(1 - abs(pr.std(ddof=1) * np.sqrt(config.TRADING_DAYS) - config.TARGET_VOL)
+                        / config.TARGET_VOL, 0, 1)
+    assert res["feedback"]["consistency"] == pytest.approx(only_days)
+    assert only_days != pytest.approx(with_base)
+
+
+def test_baseline_is_weekly(m, ep):
+    """기준 비중은 각 주 결정일 EWMA 비중을 그 주 첫 거래일부터 마지막 거래일까지 유지한다."""
+    ws = services.weeks(m, ep)
+    res = services.simulate(m, ep, [1.0] * len(ws))
+    allw = services.baseline_all(m)
+    applied = res["baseline_w"].shift(1)                      # t일 수익에 쓰인 비중
+    for x, bw in zip(ws, res["baseline_week"]):
+        assert bw == pytest.approx(allw[x.decision_day])
+        days = [d for d in applied.index if x.first_day <= d <= x.last_day]
+        assert np.allclose(applied[days].to_numpy(), bw)
+    wk = ws[3]
+    assert services.week_info(m, *services.regimes_for(m, services.train_cutoff(m, ep), 3), wk).baseline_w \
+        == pytest.approx(res["baseline_week"][3])
+    # 기준선 성과 = 주별 비중 × 그 주 코스피 수익률의 곱
+    r = np.expm1(m.kospi.set_index("date")["ret"])
+    expect = np.prod([np.prod(1 + bw * r[[d for d in applied.index if x.first_day <= d <= x.last_day]].to_numpy())
+                      for x, bw in zip(ws, res["baseline_week"])]) - 1
+    assert res["baseline_sim"]["port_value"].iloc[-1] - 1 == pytest.approx(expect)
+
+
 def test_decision_day_return_not_counted(m, ep):
     """결정일(기준점) 수익률은 성과에 들어가지 않는다: 주식 100% = 결정일 종가 → 마지막 날 종가."""
     ws = services.weeks(m, ep)
