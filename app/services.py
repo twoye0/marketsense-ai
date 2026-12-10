@@ -1,6 +1,6 @@
 """화면과 src 모듈 사이의 연결층 (연우).
 
-- src 함수를 먼저 부르고, 아직 NotImplementedError 이면 app/fallbacks.py 의 같은 함수를 쓴다.
+- 실제 데이터와 더미 데이터 모두 src의 계산 함수를 사용한다.
 - 가공 CSV(data/processed/)가 있으면 그것을, 없으면 더미 데이터를 쓴다.
 - 국면은 첫 주 결정일(시나리오 첫 거래일 직전 거래일)까지의 데이터로만 학습한다 (look-ahead 방지, INTERFACE.md).
 - 주별 비중 → 일별 비중: 한 주의 비중은 그 주 첫 거래일 직전 거래일 종가에 정한다.
@@ -8,7 +8,6 @@
 """
 from __future__ import annotations
 
-import importlib
 import os
 from dataclasses import dataclass
 
@@ -16,25 +15,10 @@ import numpy as np
 import pandas as pd
 
 import config
-from app import fallbacks
+from app.demo_data import make_dummy_kospi
+from src import features, feedback, regime, simulation, volatility
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-# 어떤 함수가 임시 구현으로 돌았는지 화면에 보여 주기 위해 기록
-USED_FALLBACK: set[str] = set()
-
-
-def call(module: str, name: str, *args, **kwargs):
-    """src.<module>.<name> 을 부르고, 아직 없거나 미구현이면 fallbacks.<name> 으로 대체."""
-    fn = getattr(importlib.import_module(f"src.{module}"), name, None)
-    try:
-        if fn is None:
-            raise NotImplementedError
-        return fn(*args, **kwargs)
-    except NotImplementedError:
-        USED_FALLBACK.add(f"{module}.{name}")
-        return getattr(fallbacks, name)(*args, **kwargs)
-
 
 def _path(rel: str) -> str:
     return os.path.join(ROOT, rel)
@@ -56,15 +40,16 @@ def load_market(seed: int = 6) -> MarketData:
         kospi = pd.read_csv(_path(config.KOSPI_CSV), dtype={"date": str})
         source = "processed"
     else:
-        kospi = fallbacks.make_dummy_kospi(seed)
+        kospi = make_dummy_kospi(seed)
         source = "dummy"
     _check_columns(kospi, ["date", "close", "ret"], "kospi_daily")
     kospi = kospi.sort_values("date").reset_index(drop=True)
     if source == "processed" and os.path.exists(_path(config.FEATURES_CSV)):
         feats = pd.read_csv(_path(config.FEATURES_CSV), dtype={"date": str})
     else:
-        feats = call("features", "make_features", kospi)
+        feats = features.make_features(kospi)
     _check_columns(feats, ["date", "ret_20", "vol_20", "dd_60"], "features")
+    feats = feats.assign(date=pd.to_datetime(feats["date"]).dt.strftime("%Y-%m-%d"))
     return MarketData(kospi, feats.sort_values("date").reset_index(drop=True), source)
 
 
@@ -96,7 +81,7 @@ MIN_TRAIN_ROWS = 252   # 국면 학습에 필요한 최소 특징 행 수 (약 1
 
 def scenarios(m: MarketData) -> list[Scenario]:
     """결정일까지 특징 데이터가 MIN_TRAIN_ROWS 행 이상인 시나리오만 (화면에서 고른 뒤 학습 오류가 나지 않게)."""
-    raw = call("simulation", "make_scenarios", m.kospi)
+    raw = simulation.make_scenarios(m.kospi)
     feat_dates = m.features.dropna()["date"].astype(str).sort_values().to_numpy()
     days = m.kospi["date"].tolist()
     out = []
@@ -125,12 +110,12 @@ def train_cutoff(m: MarketData, sc: "Scenario") -> str:
 
 def regimes_for(m: MarketData, cutoff: str, k: int) -> tuple[pd.DataFrame, dict]:
     """cutoff(포함)까지의 데이터로 국면을 학습·라벨링한다. cutoff 는 train_cutoff() 로 구한다."""
-    reg = call("regime", "fit_regimes", m.features, train_end=cutoff, k=k)
+    reg = regime.fit_regimes(m.features, train_end=cutoff, k=k)
     _check_columns(reg, ["date", "regime"], "regimes")
     reg = reg.assign(date=pd.to_datetime(reg["date"]).dt.strftime("%Y-%m-%d"), regime=reg["regime"].astype(int))
     # 라벨도 학습 구간의 특징만으로 붙인다 — 뒤 구간 평균이 라벨에 섞이지 않게
     f_train = m.features[m.features["date"] <= cutoff]
-    labels = call("regime", "label_regimes", f_train, reg[reg["date"] <= cutoff])
+    labels = regime.label_regimes(f_train, reg[reg["date"] <= cutoff])
     labels = {str(k_): v for k_, v in labels.items()}
     return reg, labels
 
@@ -203,8 +188,8 @@ def daily_weights(frame: pd.DataFrame, ws: list[Week], week_w: list[float]) -> p
 def baseline_all(m: MarketData) -> pd.Series:
     """전체 기간 baseline 비중 (EWMA 는 과거만 보므로 전체로 계산해도 미래 정보 없음). index=date."""
     if m.baseline is None:
-        vol = call("volatility", "ewma_vol", m.kospi["ret"].astype(float))
-        w = pd.Series(np.asarray(call("volatility", "baseline_weight", vol), dtype=float), index=m.kospi["date"].values)
+        vol = volatility.ewma_vol(m.kospi["ret"].astype(float))
+        w = pd.Series(np.asarray(volatility.baseline_weight(vol), dtype=float), index=m.kospi["date"].values)
         m.baseline = w
     return m.baseline
 
@@ -249,7 +234,7 @@ def week_info(m: MarketData, reg: pd.DataFrame, labels: dict, week: Week) -> Wee
 
 def _sim(frame: pd.DataFrame, w: pd.Series) -> pd.DataFrame:
     """run_simulation 결과의 date 를 'YYYY-MM-DD' 문자열로 맞춘다 (PR #1 은 Timestamp 로 돌려준다)."""
-    sim = call("simulation", "run_simulation", frame, w)
+    sim = simulation.run_simulation(frame, w)
     return sim.assign(date=pd.to_datetime(sim["date"]).dt.strftime("%Y-%m-%d"))
 
 
@@ -267,9 +252,9 @@ def simulate(m: MarketData, sc: Scenario, week_w: list[float]) -> dict:
     sim = _sim(frame, w)
     base_week = baseline_weekly(m, ws)
     base_w = baseline_daily(m, frame, ws)
-    fb = dict(call("feedback", "compute_feedback", sim, w, base_w))
+    fb = dict(feedback.compute_feedback(sim, w, base_w))
     trade = sim["port_ret"].iloc[1:]
-    fb["consistency"] = float(call("feedback", "consistency_score", trade))
+    fb["consistency"] = float(feedback.consistency_score(trade))
     fb["realized_vol"] = float(trade.std(ddof=1) * np.sqrt(config.TRADING_DAYS))
     base_sim = _sim(frame, base_w)
     return {"sim": sim, "weights": w, "baseline_w": base_w, "baseline_week": base_week, "baseline_sim": base_sim,

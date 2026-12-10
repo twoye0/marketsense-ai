@@ -237,7 +237,3 @@ if m.source == "dummy":
                icon="⚠️")
 st.session_state.setdefault("stage", "select")
 {"select": page_select, "input": page_input, "result": page_result}[st.session_state.stage]()
-
-if services.USED_FALLBACK:
-    st.caption("임시 구현으로 실행 중: " + ", ".join(f"`{x}`" for x in sorted(services.USED_FALLBACK))
-               + " — src 구현이 들어오면 자동으로 바뀝니다.")

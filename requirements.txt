@@ -1,9 +1,9 @@
-pandas
-numpy
-scikit-learn
-arch
-streamlit
-plotly
+pandas==2.2.3
+numpy==2.3.5
+scikit-learn==1.8.0
+arch==9.0.0
+streamlit==1.68.0
+plotly==7.2.0
 finance-datareader
 yfinance
-pytest
+pytest==9.2.0
