@@ -22,7 +22,7 @@
 
 ## 백테스트 결과
 
-2007년 말까지 학습하고 이후 **120거래일 비중첩 구간 38개**를 평가했습니다. 아래 값은 각 구간의 지표를 평균한 결과입니다.
+2007년 말까지 학습하고 이후 **120거래일 비중첩 구간 38개**를 평가했습니다. 아래 값은 각 구간의 지표를 평균한 결과입니다. [전체 집계표 CSV](results/rolling_summary.csv)
 
 | 비교 전략 | 누적수익률 | 최대낙폭 | 연율화 변동성 | 일관성 점수 ↑ |
 | --- | ---: | ---: | ---: | ---: |
@@ -43,7 +43,7 @@
 
 ## 빠른 실행
 
-저장소 루트에서 Python 3.10 이상을 사용합니다. 데이터 파일 없이 실행하면 **더미 데이터 모드**로 열립니다.
+저장소 루트에서 Python 3.11을 사용합니다. 데이터 파일 없이 실행하면 **더미 데이터 모드**로 열립니다.
 
 ```bash
 python -m venv .venv
@@ -64,7 +64,14 @@ python -m src.pipeline --cached --train-end 2007-12-31
 python -m pytest -q
 ```
 
-일별 데이터와 내장 시세를 포함하는 별도 발표용 블라인드 HTML은 로컬에서 관리합니다. [파일 형식과 계산 규약](https://github.com/twoye0/marketsense-ai/blob/main/docs/INTERFACE.md)
+보고서에 사용한 정제 CSV 두 개를 확보했다면, 아래로 보고서 수치까지 확인할 수 있습니다. 경로는 실제 로컬 데이터 폴더로 바꿔 실행합니다.
+
+```bash
+python -m src.report_backtest --data-dir data/processed
+MARKETSENSE_REPORT_DATA_DIR=data/processed python -m pytest -q
+```
+
+일별 시세를 내장한 블라인드 HTML은 별도 시연 파일입니다. [파일 형식과 계산 규약](https://github.com/twoye0/marketsense-ai/blob/main/docs/INTERFACE.md)
 
 </details>
 
@@ -78,3 +85,5 @@ python -m pytest -q
 | [`config.py`](https://github.com/twoye0/marketsense-ai/blob/main/config.py) | 목표 변동성과 평가 구간 설정 |
 
 [실데이터 통합 검증 기록](https://github.com/twoye0/marketsense-ai/pull/3#issuecomment-7502962976) · 금융수학 프로젝트 팀 **예영 · 유빈 · 이지 · 연우**
+
+보고서가 인용한 통합 구현은 [`report-snapshot`](https://github.com/twoye0/marketsense-ai/tree/report-snapshot)입니다. [데이터 출처와 공개 범위](docs/DATA_SOURCES.md)에서 두 시뮬레이터의 차이를 확인할 수 있습니다.

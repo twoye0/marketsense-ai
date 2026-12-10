@@ -1,6 +1,6 @@
 """앱 통합 테스트 (연우). 실행: pytest -q
 
-더미 데이터와 app/fallbacks.py 로 돌아가므로 data/processed/ 가 없어도 된다.
+가공 데이터가 없어도 더미 데이터로 동일한 계산 경로를 검증한다.
 """
 from __future__ import annotations
 
@@ -15,7 +15,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import config  # noqa: E402
-from app import fallbacks, services  # noqa: E402
+from app import services  # noqa: E402
+from src import regime, simulation  # noqa: E402
 
 APP = os.path.join(ROOT, "app", "streamlit_app.py")
 
@@ -75,7 +76,7 @@ def test_weekly_to_daily_alignment(m, ep):
 def test_run_simulation_formula(m, ep):
     frame = services.scenario_frame(m, ep)
     w = pd.Series(np.linspace(0, 1, len(frame)), index=frame["date"].to_numpy())
-    sim = services.call("simulation", "run_simulation", frame, w)
+    sim = simulation.run_simulation(frame, w)
     assert {"date", "port_ret", "port_value", "stock_value", "mdd_running"} <= set(sim.columns)  # 규약 컬럼 (추가 컬럼 허용)
     r = np.expm1(frame["ret"].to_numpy())
     expect = w.shift(1).to_numpy()[1:] * r[1:] + (1 - w.shift(1).to_numpy()[1:]) * config.RF_DAILY
@@ -172,14 +173,14 @@ def test_regimes_use_only_data_through_cutoff(m, ep):
 def test_cutoff_day_itself_is_in_training(m, ep):
     """결정일 종가는 아는 정보이므로 학습에 들어가야 한다 (포함 규약)."""
     cut = services.train_cutoff(m, ep)
-    f = fallbacks.fit_regimes(m.features, train_end=cut, k=3)
-    f2 = fallbacks.fit_regimes(_distort(m, lambda d: d == cut).features, train_end=cut, k=3)
+    f = regime.fit_regimes(m.features, train_end=cut, k=3)
+    f2 = regime.fit_regimes(_distort(m, lambda d: d == cut).features, train_end=cut, k=3)
     assert not (f["regime"].to_numpy() == f2["regime"].to_numpy()).all()
 
 
 def test_fit_regimes_rejects_short_history(m):
     with pytest.raises(ValueError):
-        fallbacks.fit_regimes(m.features, train_end=m.features["date"].iloc[30], k=3)
+        regime.fit_regimes(m.features, train_end=m.features["date"].iloc[30], k=3)
 
 
 # ---------------------------------------------------------------------------
