@@ -2,7 +2,7 @@
 
 **코스피 시장 국면(Regime)과 변동성 관리** — K-Means 국면 분류, 변동성 타깃팅(EWMA·GARCH), 그리고 주별 주식 비중을 직접 정해 보는 투자 시뮬레이터
 
-[![Tests](https://github.com/twoye0/marketsense-ai/actions/workflows/test.yml/badge.svg?branch=chore%2Ffinal-cleanup)](https://github.com/twoye0/marketsense-ai/actions/workflows/test.yml)
+[![Tests](https://github.com/twoye0/marketsense-ai/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/twoye0/marketsense-ai/actions/workflows/test.yml)
 ![python](https://img.shields.io/badge/python-3.11-blue)
 
 > 가천대학교 금융수학 프로젝트 
