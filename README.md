@@ -5,8 +5,7 @@
 [![Tests](https://github.com/twoye0/marketsense-ai/actions/workflows/test.yml/badge.svg?branch=chore%2Ffinal-cleanup)](https://github.com/twoye0/marketsense-ai/actions/workflows/test.yml)
 ![python](https://img.shields.io/badge/python-3.11-blue)
 
-> 가천대학교 금융수학 프로젝트 · 2026년 12월
-> 팀: 예영, 유빈, 이지, 연우
+> 가천대학교 금융수학 프로젝트 
 
 <p align="center">
   <a href="docs/images/covid2020_result_merged.png"><img src="docs/images/covid2020_result_merged.png" alt="2020 코로나 구간의 Streamlit 결과와 누적수익률 비교" width="520"></a><br>
